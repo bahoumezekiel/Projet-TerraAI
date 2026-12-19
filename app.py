@@ -15,6 +15,7 @@ ENDPOINTS :
   POST /chat                  question texte → réponse de l'assistant agricole
   GET  /market/prices         prix des marchés (depuis market_prices.json)
   GET  /weather               météo actuelle + 3 jours (via Open-Meteo, gratuit)
+  /auth/*  /moi  /admin/*     comptes et administration (voir utilisateurs.py)
 
 FICHIERS ATTENDUS À CÔTÉ DE CE SCRIPT :
   plante_deseases.h5          modèle maladies
@@ -44,10 +45,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import traceback
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import numpy as np
 import requests
@@ -102,6 +104,15 @@ app = FastAPI(
     version="2.0.0",
     description="API complète de TerraAI : diagnostic photo, assistant agricole, prix des marchés, météo.",
 )
+
+# ── Comptes, connexion et administration (voir utilisateurs.py) ──
+try:
+    import utilisateurs
+    app.include_router(utilisateurs.routeur)
+except Exception as _exc:
+    utilisateurs = None
+    print(f"[APP] ⚠️ Module utilisateurs indisponible ({_exc}) — connexion et "
+          "administration hors service.")
 
 MODEL_CACHE: Dict[str, object] = {}
 CLASS_CACHE: Dict[str, List[str]] = {}
@@ -361,10 +372,30 @@ def list_classes(model_type: str) -> Dict[str, object]:
 # Requête de l'app : { "message": "...", "region": "...?", "cultures": [...]? }
 # Réponse attendue : { "response": "..." }
 
+class EchangeChat(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class ChatRequest(BaseModel):
     message: str
     region: Optional[str] = None
     cultures: Optional[List[str]] = None
+    # Échanges précédents, pour comprendre « et pour le maïs ? ». Facultatif.
+    historique: List[EchangeChat] = []
+
+
+# Au-delà, les anciens échanges coûtent cher et n'aident plus.
+HISTORIQUE_MAX = 10
+
+
+def _historique_utile(echanges: List[EchangeChat]) -> List[Dict[str, str]]:
+    """Les derniers échanges, en commençant par une question (exigé par Claude)."""
+    recents = [{"role": e.role, "content": e.content[:4000]}
+               for e in echanges[-HISTORIQUE_MAX:] if e.content.strip()]
+    while recents and recents[0]["role"] != "user":
+        recents.pop(0)
+    return recents
 
 
 # Le ton et les limites de l'assistant vivent ICI, côté serveur :
@@ -388,6 +419,14 @@ semis, récolte, conservation, météo agricole, prix et vente.
 - N'utilise JAMAIS de mise en forme Markdown : pas de dièses (##), pas \
 d'astérisques (**gras**), pas de titres. Écris en texte simple, avec des \
 tirets « - » pour les listes. L'application affiche du texte brut."""
+
+
+# ── Ce que l'assistant ne peut pas savoir : il doit le dire, pas l'inventer ──
+CONSIGNE_DONNEES_DU_JOUR = """
+- Tu ne connais NI les prix actuels des marchés, NI la météo du moment ou des \
+prochains jours. Si on te les demande, dis-le franchement, ne donne AUCUN \
+chiffre, et propose ce que tu sais faire (quand vendre, comment stocker, \
+comment se préparer à la pluie ou à la sécheresse)."""
 
 
 # ── Instructions AJOUTÉES seulement si l'outil est réellement disponible ──
@@ -414,8 +453,8 @@ honnêtement que tu ne peux pas donner de contacts précis pour le moment."""
 def prompt_assistant() -> str:
     """Instructions de l'assistant, adaptées aux outils RÉELLEMENT présents."""
     if _recherche_acheteurs_possible():
-        return ASSISTANT_SYSTEM_PROMPT + CONSIGNE_OUTIL_DISPONIBLE
-    return ASSISTANT_SYSTEM_PROMPT + CONSIGNE_SANS_OUTIL
+        return ASSISTANT_SYSTEM_PROMPT + CONSIGNE_DONNEES_DU_JOUR + CONSIGNE_OUTIL_DISPONIBLE
+    return ASSISTANT_SYSTEM_PROMPT + CONSIGNE_DONNEES_DU_JOUR + CONSIGNE_SANS_OUTIL
 
 
 def strip_tool_narration(text: str) -> str:
@@ -450,6 +489,8 @@ def strip_markdown(text: str) -> str:
     cleaned = _re.sub(r"__(.+?)__", r"\1", cleaned)                      # __gras__
     cleaned = _re.sub(r"(?<!\w)\*(?!\s)(.+?)(?<!\s)\*(?!\w)", r"\1", cleaned)  # *italique*
     cleaned = _re.sub(r"`([^`]*)`", r"\1", cleaned)                      # `code`
+    cleaned = _re.sub(r"\s*\(\[[^\]]*\]\([^)]*\)\)", "", cleaned)          # ([source](url))
+    cleaned = _re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cleaned)          # [texte](url)
     cleaned = _re.sub(r"^\s*[•*]\s+", "- ", cleaned, flags=_re.MULTILINE)  # puces → tirets
     cleaned = _re.sub(r"\n{3,}", "\n\n", cleaned)                        # lignes vides en trop
     return cleaned.strip()
@@ -600,11 +641,17 @@ def _enregistrer_cache_acheteurs(cle: str, answer: str, sources: List[Dict[str, 
         print(f"[ACHETEURS] ⚠️ Cache non enregistré : {exc}")
 
 
-_DERNIERES_SOURCES: List[Dict[str, str]] = []
-# Réponse BRUTE du dernier outil : si l'assistant n'arrive pas à la mettre en
+class _DernierOutil(threading.local):
+    """Propre à chaque requête (une requête = un fil) : deux agriculteurs qui
+    écrivent en même temps ne reçoivent pas les sources l'un de l'autre."""
+    sources: List[Dict[str, str]] = []
+    texte: str = ""
+
+
+_dernier_outil = _DernierOutil()
+# « texte » est la réponse BRUTE du dernier outil : si l'assistant n'arrive pas à la mettre en
 # forme (surcharge de l'API, limite de débit...), on l'envoie telle quelle
 # plutôt que de perdre une recherche web de 50 sources.
-_DERNIER_RESULTAT_BRUT: str = ""
 
 
 def _executer_outil(nom: str, params: Dict[str, Any], region_defaut: Optional[str]) -> str:
@@ -616,8 +663,6 @@ def _executer_outil(nom: str, params: Dict[str, Any], region_defaut: Optional[st
     fidèlement — noms, adresses et téléphones ne doivent être ni
     reformulés, ni complétés, ni inventés.
     """
-    global _DERNIERES_SOURCES, _DERNIER_RESULTAT_BRUT
-
     if nom == "trouver_acheteurs":
         if not _recherche_acheteurs_possible():
             return ("INDISPONIBLE : la recherche d'acheteurs n'est pas installée sur "
@@ -660,8 +705,8 @@ def _executer_outil(nom: str, params: Dict[str, Any], region_defaut: Optional[st
 
         texte = (resultat.get("answer") or "").strip()
         sources = resultat.get("sources") or []
-        _DERNIERES_SOURCES = sources
-        _DERNIER_RESULTAT_BRUT = texte
+        _dernier_outil.sources = sources
+        _dernier_outil.texte = texte
 
         # Un résultat très long coûte cher au deuxième appel (et peut le faire
         # échouer). On le borne : l'essentiel est en tête de réponse.
@@ -706,6 +751,7 @@ def repondre_assistant(
     message: str,
     region: Optional[str] = None,
     cultures: Optional[str] = None,
+    historique: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     """LE cœur de l'assistant, partagé par le chat ÉCRIT et le chat VOCAL.
 
@@ -714,19 +760,18 @@ def repondre_assistant(
     alors qu'une recherche a déjà abouti, on renvoie le résultat brut de
     l'agent plutôt que de perdre le travail.
     """
-    global _DERNIERES_SOURCES, _DERNIER_RESULTAT_BRUT
-    _DERNIERES_SOURCES = []      # pas de sources d'un échange précédent
-    _DERNIER_RESULTAT_BRUT = ""
+    _dernier_outil.sources = []      # pas de sources d'un échange précédent
+    _dernier_outil.texte = ""
 
     if llm is None:
         raise RuntimeError("Module llm indisponible")
 
-    context_parts = []
+    context_parts = [f"Date du jour : {date.today():%d/%m/%Y}."]
     if region:
         context_parts.append(f"Région de l'utilisateur : {region}.")
     if cultures:
         context_parts.append(f"Cultures suivies : {cultures}.")
-    context = (" ".join(context_parts) + "\n\n") if context_parts else ""
+    context = " ".join(context_parts) + "\n\n"
 
     # L'outil n'est proposé que si la recherche d'acheteurs est possible
     outils = [OUTIL_ACHETEURS] if _recherche_acheteurs_possible() else []
@@ -738,21 +783,25 @@ def repondre_assistant(
             outils=outils,
             executeur=lambda nom, params: _executer_outil(nom, params, region),
             max_tokens=2000,
+            historique=historique,
         )
     except Exception:
         traceback.print_exc()
-        if _DERNIER_RESULTAT_BRUT:
+        if _dernier_outil.texte:
             print("[ASSISTANT] ⚠️ Rédaction impossible → réponse brute de l'outil.")
-            return _DERNIER_RESULTAT_BRUT
+            return _dernier_outil.texte
         raise
 
 
+# « def » et non « async def » : la réponse peut prendre une minute, et le
+# serveur doit continuer à servir les autres pendant ce temps.
 @app.post("/chat")
-async def chat(request: ChatRequest = Body(...)) -> Dict[str, object]:
+def chat(request: ChatRequest = Body(...)) -> Dict[str, object]:
     """Question texte → réponse de l'assistant agricole (avec outils)."""
     try:
         cultures = ", ".join(request.cultures) if request.cultures else None
-        text = repondre_assistant(request.message, request.region, cultures)
+        text = repondre_assistant(request.message, request.region, cultures,
+                                  _historique_utile(request.historique))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
@@ -771,8 +820,8 @@ async def chat(request: ChatRequest = Body(...)) -> Dict[str, object]:
     reponse: Dict[str, object] = {"response": strip_tool_narration(strip_markdown(text))}
     # Les sources web de la recherche d'acheteurs, s'il y en a eu : elles
     # permettent de VÉRIFIER que la réponse vient bien du web et non du modèle.
-    if _DERNIERES_SOURCES:
-        reponse["sources"] = _DERNIERES_SOURCES[:8]
+    if _dernier_outil.sources:
+        reponse["sources"] = _dernier_outil.sources[:8]
     return reponse
 
 
@@ -943,6 +992,7 @@ def modules_status() -> Dict[str, object]:
     return {
         "llm": llm.etat() if llm is not None else None,
         "fiches": fiches is not None,
+        "utilisateurs": utilisateurs is not None,
         "recherche_acheteurs": _recherche_acheteurs_possible(),
         "market_agent": market_agent is not None,
         "prix_agent": prix_agent is not None,
@@ -956,7 +1006,6 @@ def modules_status() -> Dict[str, object]:
 # ═══════════════════════════════════════════════════════════════════════════
 
 import tempfile
-import threading
 import traceback
 
 from fastapi import Form
@@ -1030,6 +1079,7 @@ def bilan_modules() -> None:
 
     etats = [
         ("Fiches agronomiques", fiches is not None, "fiches.py"),
+        ("Comptes utilisateurs", utilisateurs is not None, "utilisateurs.py"),
         ("Recherche d'acheteurs", _recherche_acheteurs_possible(), "clé Claude valide"),
         ("Prix SONAGESS", prix_agent is not None, "prix_agent.py"),
         ("Alertes météo avancées", weather is not None, "weather.py"),
@@ -1157,10 +1207,15 @@ async def chat_voice(
 # ═══════════════════════════════════════════════════════════════════════════
 # Les prix vivent dans market_prices.json : pour les actualiser (chaque
 # semaine, ou avant la démo), on édite ce fichier — AUCUN code à toucher.
+#   prices / history / lastUpdated : relevé par marché. Changer lastUpdated à
+#       chaque relevé, et indiquer d'où il vient dans "source" : tant que ce
+#       champ est vide, l'app prévient l'agriculteur que la source manque.
+#   officiels : prix publiés chaque mois par la DGEP ("variation" = par rapport
+#       au mois précédent). Mettre à jour "mois", "source", "lien" et les prix.
 
 @app.get("/market/prices")
 def market_prices() -> Dict[str, object]:
-    """Prix du jour + historique 30 jours, servis depuis market_prices.json."""
+    """Derniers prix relevés + historique 30 jours, servis depuis market_prices.json."""
     if not MARKET_PRICES_FILE.exists():
         raise HTTPException(
             status_code=404,

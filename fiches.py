@@ -44,7 +44,10 @@ CATALOGUE_FILE = ROOT / "fiches_catalogue.json"
 CACHE_FILE = ROOT / "fiches_cache.json"
 
 # En dessous de ce pourcentage, on ne prétend pas savoir.
-CONFIANCE_MIN = 45.0
+# Mesuré sur des photos des datasets : à 45 %, le modèle maladies a raison 93 %
+# du temps, mais le modèle ravageurs seulement 60 %. À 80 %, ce dernier atteint
+# 71 %. À baisser quand il aura été réentraîné.
+CONFIANCE_MIN = {"disease": 45.0, "pest": 80.0}
 
 _catalogue: Optional[Dict[str, Any]] = None
 _cache: Optional[Dict[str, Any]] = None
@@ -98,6 +101,57 @@ def cle(nom_classe: str) -> str:
     k = k.replace("___", "_").replace("__", "_")
     k = re.sub(r"[^a-z0-9]+", "_", k)
     return k.strip("_")
+
+
+# Noms français des classes qui n'ont pas de fiche vérifiée au catalogue :
+# clé → (nom, culture). Sert à la fiche de repli, sans assistant.
+NOMS_FR = {
+    "apple_apple_scab": ("Tavelure du pommier", "Pomme"),
+    "apple_black_rot": ("Pourriture noire du pommier", "Pomme"),
+    "apple_cedar_apple_rust": ("Rouille du pommier", "Pomme"),
+    "apple_healthy": ("Pommier en bonne santé", "Pomme"),
+    "blueberry_healthy": ("Myrtillier en bonne santé", "Myrtille"),
+    "cherry_including_sour_powdery_mildew": ("Oïdium du cerisier", "Cerise"),
+    "cherry_including_sour_healthy": ("Cerisier en bonne santé", "Cerise"),
+    "grape_black_rot": ("Pourriture noire de la vigne", "Raisin"),
+    "grape_esca_black_measles": ("Esca de la vigne", "Raisin"),
+    "grape_leaf_blight_isariopsis_leaf_spot": ("Brûlure des feuilles de la vigne", "Raisin"),
+    "grape_healthy": ("Vigne en bonne santé", "Raisin"),
+    "orange_haunglongbing_citrus_greening": ("Maladie du dragon jaune des agrumes", "Orange"),
+    "peach_bacterial_spot": ("Taches bactériennes du pêcher", "Pêche"),
+    "peach_healthy": ("Pêcher en bonne santé", "Pêche"),
+    "potato_early_blight": ("Alternariose de la pomme de terre", "Pomme de terre"),
+    "potato_healthy": ("Pomme de terre en bonne santé", "Pomme de terre"),
+    "raspberry_healthy": ("Framboisier en bonne santé", "Framboise"),
+    "soybean_healthy": ("Soja en bonne santé", "Soja"),
+    "squash_powdery_mildew": ("Oïdium de la courge", "Courge"),
+    "strawberry_leaf_scorch": ("Brûlure des feuilles du fraisier", "Fraise"),
+    "strawberry_healthy": ("Fraisier en bonne santé", "Fraise"),
+    "tomato_septoria_leaf_spot": ("Septoriose de la tomate", "Tomate"),
+    "tomato_spider_mites_two_spotted_spider_mite": ("Araignées rouges sur tomate", "Tomate"),
+    "tomato_target_spot": ("Taches en cible de la tomate", "Tomate"),
+    "tomato_tomato_yellow_leaf_curl_virus": ("Virus de l'enroulement jaune des feuilles de la tomate", "Tomate"),
+    "tomato_tomato_mosaic_virus": ("Virus de la mosaïque de la tomate", "Tomate"),
+    "adristyrannus": ("Papillon piqueur de fruits", ""),
+    "aphids": ("Pucerons", ""),
+    "beetle": ("Coléoptère", ""),
+    "bugs": ("Punaises", ""),
+    "cabbage_looper": ("Chenille arpenteuse du chou", ""),
+    "cicadellidae": ("Cicadelles", ""),
+    "cutworm": ("Ver gris", ""),
+    "earwig": ("Perce-oreille", ""),
+    "fieldcricket": ("Grillon des champs", ""),
+    "grasshopper": ("Criquet ou sauterelle", ""),
+    "mediterranean_fruit_fly": ("Mouche méditerranéenne des fruits", ""),
+    "mites": ("Acariens", ""),
+    "redspider": ("Araignée rouge", ""),
+    "riptortus": ("Punaise des gousses", ""),
+    "slug": ("Limace", ""),
+    "snail": ("Escargot", ""),
+    "thrips": ("Thrips", ""),
+    "weevil": ("Charançon", ""),
+    "whitefly": ("Mouche blanche", ""),
+}
 
 
 def nom_lisible(nom_classe: str) -> str:
@@ -177,23 +231,56 @@ def _generer_fiche(nom_classe: str, model_type: str, appel_llm: Callable[[str], 
 def _fiche_repli(nom_classe: str, model_type: str) -> Dict[str, Any]:
     """Ni catalogue ni assistant : fiche minimale, honnête sur ses limites."""
     est_ravageur = model_type == "pest"
+    nom, culture = NOMS_FR.get(cle(nom_classe), (nom_lisible(nom_classe), ""))
+    cultures = [culture] if culture else []
+    if cle(nom_classe).endswith("healthy"):
+        return {
+            "nom": nom,
+            "nom_scientifique": "",
+            "cultures": cultures,
+            "description": "Aucune maladie n'a été reconnue sur cette photo.",
+            "severite": "faible",
+            "traitements": ["Aucun traitement n'est nécessaire."],
+            "prevention": [
+                "Surveillez vos parcelles chaque semaine.",
+                "Reprenez une photo si des taches apparaissent.",
+            ],
+            "source": "repli",
+        }
+    if est_ravageur:
+        # Pas de gravité ni de produit : tous ne sont pas nuisibles (le
+        # perce-oreille mange des pucerons) et le modèle se trompe souvent.
+        return {
+            "nom": nom,
+            "nom_scientifique": "",
+            "cultures": [],
+            "description": "Cet insecte ou animal ressemble à celui de votre photo. "
+                           "La fiche détaillée n'est pas encore disponible.",
+            "severite": "",
+            "traitements": [
+                "Comparez avec ce que vous voyez dans le champ.",
+                "Regardez sous les feuilles et comptez les plants touchés.",
+                "Montrez la photo à un agent agricole avant tout traitement.",
+            ],
+            "prevention": [
+                "Surveillez vos parcelles chaque semaine.",
+                "Pratiquez la rotation des cultures.",
+            ],
+            "source": "repli",
+        }
     return {
-        "nom": nom_lisible(nom_classe),
+        "nom": nom,
         "nom_scientifique": "",
-        "cultures": [],
+        "cultures": cultures,
         "description": (
-            "Cet organisme a été identifié sur votre photo, mais la fiche "
-            "détaillée n'est pas disponible hors connexion."
+            "Cette maladie a été reconnue sur votre photo, mais la fiche "
+            "détaillée n'est pas encore disponible."
         ),
         "severite": "modéré",
         "traitements": [
             "Isolez les plants touchés pour éviter la propagation.",
             "Retirez et brûlez les parties atteintes.",
-            (
-                "Montrez la photo à un agent agricole de votre zone."
-                if est_ravageur
-                else "Demandez conseil à un agent agricole avant tout traitement."
-            ),
+            "Demandez conseil à un agent agricole avant tout traitement.",
         ],
         "prevention": [
             "Surveillez vos parcelles chaque semaine.",
@@ -247,8 +334,9 @@ def obtenir_fiche(
                      des classes inconnues. Optionnelle.
     """
     # 0. Confiance insuffisante : on ne prétend rien
-    if confiance < CONFIANCE_MIN:
-        print(f"[FICHES] Confiance {confiance:.1f} % < {CONFIANCE_MIN} % → fiche « photo peu claire ».")
+    seuil = CONFIANCE_MIN[model_type]
+    if confiance < seuil:
+        print(f"[FICHES] Confiance {confiance:.1f} % < {seuil} % → fiche « photo peu claire ».")
         return fiche_incertaine(confiance, model_type)
 
     k = cle(nom_classe)

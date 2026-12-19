@@ -222,6 +222,7 @@ def conversation(
     executeur: Optional[Callable[[str, Dict[str, Any]], str]] = None,
     max_tokens: int = 2000,
     tours_max: int = 3,
+    historique: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     """
     Pose une question à l'assistant, en lui donnant éventuellement des outils.
@@ -232,6 +233,8 @@ def conversation(
         outils       : liste au format neutre { nom, description, parametres }
         executeur    : fonction (nom_outil, paramètres) -> résultat texte
         tours_max    : nombre maximal d'allers-retours d'outils
+        historique   : échanges précédents, [{ role, content }], du plus ancien
+                       au plus récent, en commençant par l'utilisateur
 
     Returns:
         Le texte de la réponse finale.
@@ -240,7 +243,7 @@ def conversation(
         raise LLMError("Claude n'est pas configuré (clé absente ou paquet manquant)")
 
     outils = outils or []
-    messages: List[Dict[str, Any]] = [{"role": "user", "content": message}]
+    messages: List[Dict[str, Any]] = [*(historique or []), {"role": "user", "content": message}]
     tools = [_outil_vers_api(o) for o in outils] if outils else None
 
     for _ in range(tours_max):

@@ -1,5 +1,18 @@
 {
   "lastUpdated": "2026-07-15",
+  "source": "",
+  "officiels": {
+    "mois": "2026-09",
+    "source": "DGEP, note de conjoncture d'octobre 2026 (citée par Burkina24)",
+    "lien": "https://burkina24.com/2026/12/02/burkina-faso-les-prix-a-la-consommation-reculent-legerement-en-septembre-2026/",
+    "prix": [
+      {"product": "Mil local", "category": "céréale", "unit": "kg", "price": 297, "variation": 4.6},
+      {"product": "Sorgho blanc", "category": "céréale", "unit": "kg", "price": 241, "variation": 8.1},
+      {"product": "Maïs blanc", "category": "céréale", "unit": "kg", "price": 189, "variation": 3.3},
+      {"product": "Niébé", "category": "légumineuse", "unit": "kg", "price": 420, "variation": -1.6},
+      {"product": "Riz local", "category": "céréale", "unit": "sac de 50 kg", "price": 22230, "variation": -3.6}
+    ]
+  },
   "prices": [
     {
       "id": "1",
