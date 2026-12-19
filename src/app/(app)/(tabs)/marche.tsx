@@ -1,23 +1,21 @@
 import { useState } from 'react';
-import { View, Text, ScrollView, Pressable, StatusBar } from 'react-native';
+import { View, Text, ScrollView, Pressable, RefreshControl, StatusBar } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { MARKET_PRICES, PRICE_HISTORY } from '../../../data/mockData';
+import { SansDonnees } from '../../../components/EtatDonnees';
+import { CATEGORY_EMOJIS, nombre, PrixOfficiels, Variation } from '../../../components/PrixOfficiels';
+import { dateLisible } from '../../../components/ListeAnalyses';
+import { anciennete, dateReleve, usePrix } from '../../../services/donnees';
 import type { MarketPrice } from '../../../types/types';
 
-const MARKETS = ['Tous', 'Ouagadougou', 'Bobo-Dioulasso', 'Koudougou', 'Kaya'];
 const CATEGORIES = [
   { key: 'all', label: '🌐 Tout' },
   { key: 'céréale', label: '🌾 Céréales' },
-  { key: 'légumineuse', label: '🫘 Légumineuses' },
+  { key: 'légumineuse', label: '🌱 Légumineuses' },
   { key: 'oléagineux', label: '🥜 Oléagineux' },
   { key: 'maraîcher', label: '🍅 Maraîcher' },
 ];
-
-const CATEGORY_EMOJIS: Record<string, string> = {
-  céréale: '🌾', légumineuse: '🫘', oléagineux: '🥜', maraîcher: '🍅',
-};
 
 // ─── Mini graphique barres ─────────────────────────────────────────────────
 function MiniChart({ data, color }: { data: number[]; color: string }) {
@@ -41,17 +39,16 @@ function MiniChart({ data, color }: { data: number[]; color: string }) {
   );
 }
 
+const meilleur = (item: MarketPrice) => item.prices.reduce((a, b) => (b.price > a.price ? b : a));
+
 // ─── Card prix ─────────────────────────────────────────────────────────────
-function PriceCard({ item, selectedMarket, onPress }: {
-  item: MarketPrice; selectedMarket: string; onPress: () => void;
+function PriceCard({ item, historique, selectedMarket, onPress }: {
+  item: MarketPrice; historique?: number[]; selectedMarket: string; onPress: () => void;
 }) {
-  const marketPrices = selectedMarket === 'Tous'
-    ? item.prices
-    : item.prices.filter((p) => p.market === selectedMarket);
-  const displayPrice = marketPrices[0];
-  const isPositive = (displayPrice?.variation ?? 0) >= 0;
-  const isLargeChange = Math.abs(displayPrice?.variation ?? 0) > 10;
-  const chartData = PRICE_HISTORY[item.product];
+  // « Tous » : le marché qui paie le mieux, toujours nommé.
+  const displayPrice = selectedMarket === 'Tous'
+    ? meilleur(item)
+    : item.prices.find((p) => p.market === selectedMarket);
 
   return (
     <Pressable
@@ -83,7 +80,7 @@ function PriceCard({ item, selectedMarket, onPress }: {
               {item.product}
             </Text>
             <Text style={{ fontSize: 12, color: '#9CA3AF', marginTop: 1 }}>
-              Prix au {item.unit}
+              {displayPrice ? `${selectedMarket === 'Tous' ? 'Le plus haut : ' : ''}${displayPrice.market}` : 'Pas de prix relevé ici'}
             </Text>
           </View>
         </View>
@@ -91,40 +88,20 @@ function PriceCard({ item, selectedMarket, onPress }: {
         {/* Prix + variation */}
         <View style={{ alignItems: 'flex-end' }}>
           <Text style={{ fontSize: 20, fontWeight: '800', color: '#1A1A1A' }}>
-            {displayPrice?.price ?? '--'}
-            <Text style={{ fontSize: 12, fontWeight: '400', color: '#9CA3AF' }}> FCFA</Text>
+            {displayPrice ? nombre(displayPrice.price) : '–'}
+            <Text style={{ fontSize: 12, fontWeight: '400', color: '#6B7280' }}> FCFA/{item.unit}</Text>
           </Text>
           {displayPrice && (
-            <View style={{
-              flexDirection: 'row', alignItems: 'center', gap: 4,
-              backgroundColor: isPositive ? '#F0FDF4' : '#FFF1F2',
-              borderRadius: 20, paddingHorizontal: 8, paddingVertical: 4,
-              marginTop: 4,
-            }}>
-              <Ionicons
-                name={isPositive ? 'trending-up' : 'trending-down'}
-                size={12}
-                color={isPositive ? '#16A34A' : '#DC2626'}
-              />
-              <Text style={{
-                fontSize: 11, fontWeight: '700',
-                color: isPositive ? '#16A34A' : '#DC2626',
-              }}>
-                {isPositive ? '+' : ''}{displayPrice.variation}%
-              </Text>
-              {isLargeChange && (
-                <Text style={{ fontSize: 11 }}>{isPositive ? '🔥' : '⚠️'}</Text>
-              )}
-            </View>
+            <View style={{ marginTop: 4 }}><Variation valeur={displayPrice.variation} /></View>
           )}
         </View>
       </View>
 
       {/* Mini chart */}
-      {chartData && (
+      {historique && historique.length > 1 && (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ fontSize: 11, color: '#9CA3AF' }}>14 derniers jours</Text>
-          <MiniChart data={chartData} color={isPositive ? '#2E5C31' : '#DC2626'} />
+          <Text style={{ fontSize: 11, color: '#9CA3AF' }}>Ouagadougou, 14 jours avant le relevé</Text>
+          <MiniChart data={historique} color="#2E5C31" />
         </View>
       )}
     </Pressable>
@@ -132,8 +109,10 @@ function PriceCard({ item, selectedMarket, onPress }: {
 }
 
 // ─── Modal détail ──────────────────────────────────────────────────────────
-function PriceDetailModal({ item, onClose }: { item: MarketPrice; onClose: () => void }) {
-  const bestPrice = [...item.prices].sort((a, b) => b.price - a.price)[0];
+function PriceDetailModal({ item, historique, date, onClose }: {
+  item: MarketPrice; historique?: number[]; date: string; onClose: () => void;
+}) {
+  const bestPrice = meilleur(item);
 
   return (
     <View style={{
@@ -167,7 +146,7 @@ function PriceDetailModal({ item, onClose }: { item: MarketPrice; onClose: () =>
                 {item.product}
               </Text>
               <Text style={{ fontSize: 12, color: '#9CA3AF', marginTop: 2 }}>
-                Mis à jour le {item.lastUpdated}
+                Relevé du {dateReleve(date)}
               </Text>
             </View>
           </View>
@@ -185,10 +164,10 @@ function PriceDetailModal({ item, onClose }: { item: MarketPrice; onClose: () =>
             </View>
             <View>
               <Text style={{ fontSize: 12, color: '#2E7D32', fontWeight: '600' }}>
-                Meilleur prix actuellement
+                Prix le plus haut ce jour-là
               </Text>
               <Text style={{ fontSize: 18, fontWeight: '800', color: '#1B5E20', marginTop: 2 }}>
-                {bestPrice.market} — {bestPrice.price} FCFA/kg
+                {bestPrice.market} : {nombre(bestPrice.price)} FCFA/{item.unit}
               </Text>
             </View>
           </View>
@@ -198,7 +177,6 @@ function PriceDetailModal({ item, onClose }: { item: MarketPrice; onClose: () =>
             Prix par marché
           </Text>
           {item.prices.map((p, i) => {
-            const isPos = p.variation >= 0;
             const isBest = p.market === bestPrice.market;
             return (
               <View key={p.market} style={{
@@ -221,49 +199,48 @@ function PriceDetailModal({ item, onClose }: { item: MarketPrice; onClose: () =>
                     {isBest ? ' ⭐' : ''}
                   </Text>
                 </View>
-                <View style={{ alignItems: 'flex-end' }}>
+                <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A' }}>
-                    {p.price} FCFA
+                    {nombre(p.price)} FCFA
                   </Text>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: isPos ? '#16A34A' : '#DC2626', marginTop: 1 }}>
-                    {isPos ? '↑' : '↓'} {Math.abs(p.variation)}% cette semaine
-                  </Text>
+                  <Variation valeur={p.variation} />
                 </View>
               </View>
             );
           })}
 
-          {/* Graphique 30 jours */}
-          {PRICE_HISTORY[item.product] && (
+          {/* Évolution avant le relevé */}
+          {historique && historique.length > 1 && (
             <View style={{ marginTop: 20 }}>
               <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A', marginBottom: 12 }}>
-                Tendance 30 jours
+                Ouagadougou, {historique.length} jours avant le relevé
               </Text>
               <View style={{
                 backgroundColor: '#F5F2EB', borderRadius: 16, padding: 16,
               }}>
                 <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 90 }}>
-                  {PRICE_HISTORY[item.product].map((value, i) => {
-                    const data = PRICE_HISTORY[item.product];
+                  {historique.map((value, i) => {
+                    const data = historique;
                     const min = Math.min(...data);
                     const max = Math.max(...data);
                     const range = max - min || 1;
                     const h = Math.max(6, ((value - min) / range) * 80);
                     const isLast = i === data.length - 1;
-                    const trend = item.prices[0].variation >= 0;
                     return (
                       <View key={i} style={{
                         flex: 1, height: h, borderRadius: 3,
-                        backgroundColor: isLast
-                          ? (trend ? '#2E5C31' : '#DC2626')
-                          : (trend ? '#A5D6A7' : '#FFCDD2'),
+                        backgroundColor: isLast ? '#2E5C31' : '#A5D6A7',
                       }} />
                     );
                   })}
                 </View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
-                  <Text style={{ fontSize: 11, color: '#9CA3AF' }}>Il y a 30 jours</Text>
-                  <Text style={{ fontSize: 11, color: '#9CA3AF' }}>Aujourd'hui</Text>
+                  <Text style={{ fontSize: 11, color: '#6B7280' }}>
+                    {dateReleve(date, historique.length - 1)} : {nombre(historique[0])} F
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#6B7280' }}>
+                    {dateReleve(date)} : {nombre(historique[historique.length - 1])} F
+                  </Text>
                 </View>
               </View>
             </View>
@@ -293,12 +270,13 @@ export default function MarcheScreen() {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedItem, setSelectedItem] = useState<MarketPrice | null>(null);
 
-  const filteredPrices = MARKET_PRICES.filter(
+  const { valeur, recu, chargement, erreur, actualiser } = usePrix();
+  const produits = valeur?.prices ?? [];
+  const marches = ['Tous', ...new Set(produits.flatMap((p) => p.prices.map((q) => q.market)))];
+  const filteredPrices = produits.filter(
     (item) => selectedCategory === 'all' || item.category === selectedCategory
   );
-
-  const hausses = MARKET_PRICES.filter((item) => (item.prices[0]?.variation ?? 0) > 0).length;
-  const baisses = MARKET_PRICES.filter((item) => (item.prices[0]?.variation ?? 0) < 0).length;
+  const age = valeur && anciennete(valeur.lastUpdated);
 
   return (
     <View style={{ flex: 1, backgroundColor: '#F5F2EB' }}>
@@ -312,151 +290,140 @@ export default function MarcheScreen() {
           end={{ x: 1, y: 1 }}
           style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 20 }}
         >
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <View>
-              <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '800' }}>
-                📊 Prix des Marchés
-              </Text>
-              <Text style={{ color: '#A5D6A7', fontSize: 12, marginTop: 3 }}>
-                Mis à jour · 03/06/2026 à 7h00
-              </Text>
-            </View>
-            <View style={{
-              backgroundColor: 'rgba(255,255,255,0.15)',
-              borderRadius: 20, paddingHorizontal: 12, paddingVertical: 8,
-              flexDirection: 'row', alignItems: 'center', gap: 6,
-            }}>
-              <Ionicons name="notifications" size={14} color="#FFFFFF" />
-              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '600' }}>
-                Alertes
-              </Text>
-            </View>
-          </View>
-
-          {/* Stats */}
-          <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-            {[
-              { label: 'Hausses', value: `↑ ${hausses}`, color: '#69F0AE' },
-              { label: 'Baisses', value: `↓ ${baisses}`, color: '#FFB74D' },
-              { label: 'Produits', value: `${MARKET_PRICES.length}`, color: '#FFFFFF' },
-              { label: 'Marchés', value: '4', color: '#FFFFFF' },
-            ].map((s) => (
-              <View key={s.label} style={{
-                flex: 1, backgroundColor: 'rgba(255,255,255,0.12)',
-                borderRadius: 14, padding: 10, alignItems: 'center',
-              }}>
-                <Text style={{ fontSize: 18, fontWeight: '800', color: s.color }}>
-                  {s.value}
-                </Text>
-                <Text style={{ fontSize: 10, color: '#C8E6C9', marginTop: 2 }}>
-                  {s.label}
-                </Text>
-              </View>
-            ))}
-          </View>
+          <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '800' }}>
+            📊 Prix des marchés
+          </Text>
+          {valeur && (
+            <Text style={{ color: erreur ? '#FFE082' : '#C8E6C9', fontSize: 12, marginTop: 4 }}>
+              {erreur ? 'Pas de mise à jour possible. Prix reçus : ' : 'Prix reçus : '}{dateLisible(recu)}
+            </Text>
+          )}
         </LinearGradient>
-
-        {/* Filtres marché */}
-        <View style={{ backgroundColor: '#FFFFFF', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F0EBE0' }}>
-          <ScrollView
-            horizontal showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}
-          >
-            {MARKETS.map((market) => {
-              const isSelected = selectedMarket === market;
-              return (
-                <Pressable
-                  key={market}
-                  onPress={() => setSelectedMarket(market)}
-                  style={{
-                    paddingHorizontal: 16, paddingVertical: 8,
-                    borderRadius: 20,
-                    backgroundColor: isSelected ? '#2E5C31' : '#F5F2EB',
-                    borderWidth: 1.5,
-                    borderColor: isSelected ? '#2E5C31' : '#E8E3D8',
-                  }}
-                >
-                  <Text style={{
-                    fontSize: 13, fontWeight: '600',
-                    color: isSelected ? '#FFFFFF' : '#4B5563',
-                  }}>
-                    {market === 'Tous' ? '📍 Tous' : market}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
-
-        {/* Filtres catégorie */}
-        <View style={{ backgroundColor: '#FFFFFF', paddingBottom: 10 }}>
-          <ScrollView
-            horizontal showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}
-          >
-            {CATEGORIES.map((cat) => {
-              const isSelected = selectedCategory === cat.key;
-              return (
-                <Pressable
-                  key={cat.key}
-                  onPress={() => setSelectedCategory(cat.key)}
-                  style={{
-                    paddingHorizontal: 14, paddingVertical: 6,
-                    borderRadius: 20,
-                    backgroundColor: isSelected ? '#F59E0B' : '#FFF9C4',
-                  }}
-                >
-                  <Text style={{
-                    fontSize: 12, fontWeight: '600',
-                    color: isSelected ? '#FFFFFF' : '#92400E',
-                  }}>
-                    {cat.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
 
         {/* Liste */}
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={chargement && valeur !== null} onRefresh={actualiser} colors={['#2E5C31']} tintColor="#2E5C31" />
+          }
         >
-          {/* Alerte sésame */}
-          <View style={{
-            backgroundColor: '#FFFBEB', borderRadius: 16, padding: 14,
-            marginBottom: 16, flexDirection: 'row', alignItems: 'center', gap: 10,
-            borderLeftWidth: 4, borderLeftColor: '#F59E0B',
-            elevation: 2, shadowColor: '#F59E0B',
-            shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.15, shadowRadius: 4,
-          }}>
-            <Text style={{ fontSize: 20 }}>🔥</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#92400E' }}>
-                Opportunité de vente
-              </Text>
-              <Text style={{ fontSize: 12, color: '#92400E', marginTop: 2, lineHeight: 17 }}>
-                Sésame +12.5% cette semaine à Ouagadougou — Excellent moment pour vendre !
-              </Text>
-            </View>
-          </View>
+          {!valeur && (
+            <SansDonnees quoi="des prix" chargement={chargement} erreur={erreur} reessayer={actualiser} />
+          )}
+          {valeur?.officiels && <PrixOfficiels officiels={valeur.officiels} />}
 
-          {filteredPrices.map((item) => (
-            <PriceCard
-              key={item.id}
-              item={item}
-              selectedMarket={selectedMarket}
-              onPress={() => setSelectedItem(item)}
-            />
-          ))}
+          {valeur && (
+            <>
+              <Text style={{ fontSize: 17, fontWeight: '800', color: '#1A1A1A' }}>
+                Prix par marché
+              </Text>
+              <Text style={{ fontSize: 14, fontWeight: '600', color: '#2E5C31', marginTop: 2, marginBottom: 12 }}>
+                Relevé du {dateReleve(valeur.lastUpdated)}{age ? `, ${age}` : ''}
+              </Text>
+
+              {(age || !valeur.source) && (
+                <View style={{
+                  backgroundColor: '#FFFBEB', borderRadius: 16, padding: 14, marginBottom: 14,
+                  flexDirection: 'row', gap: 10,
+                }}>
+                  <Ionicons name="warning" size={20} color="#B45309" />
+                  <Text style={{ flex: 1, fontSize: 13, color: '#92400E', lineHeight: 19 }}>
+                    {age ? 'Ce relevé est ancien : les prix ont pu changer. ' : ''}
+                    {!valeur.source ? 'Sa source n’est pas confirmée. ' : ''}
+                    Demandez le prix au marché avant de vendre.
+                  </Text>
+                </View>
+              )}
+              {!!valeur.source && (
+                <Text style={{ fontSize: 12, color: '#6B7280', marginBottom: 14 }}>Source : {valeur.source}</Text>
+              )}
+
+              {/* Filtres marché */}
+              <View style={{ marginHorizontal: -16, paddingBottom: 10 }}>
+                <ScrollView
+                  horizontal showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}
+                >
+                  {marches.map((market) => {
+                    const isSelected = selectedMarket === market;
+                    return (
+                      <Pressable
+                        key={market}
+                        onPress={() => setSelectedMarket(market)}
+                        style={{
+                          paddingHorizontal: 16, paddingVertical: 8,
+                          borderRadius: 20,
+                          backgroundColor: isSelected ? '#2E5C31' : '#FFFFFF',
+                          borderWidth: 1.5,
+                          borderColor: isSelected ? '#2E5C31' : '#E8E3D8',
+                        }}
+                      >
+                        <Text style={{
+                          fontSize: 13, fontWeight: '600',
+                          color: isSelected ? '#FFFFFF' : '#4B5563',
+                        }}>
+                          {market === 'Tous' ? '📍 Tous' : market}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {/* Filtres catégorie */}
+              <View style={{ marginHorizontal: -16, paddingBottom: 14 }}>
+                <ScrollView
+                  horizontal showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}
+                >
+                  {CATEGORIES.map((cat) => {
+                    const isSelected = selectedCategory === cat.key;
+                    return (
+                      <Pressable
+                        key={cat.key}
+                        onPress={() => setSelectedCategory(cat.key)}
+                        style={{
+                          paddingHorizontal: 14, paddingVertical: 6,
+                          borderRadius: 20,
+                          backgroundColor: isSelected ? '#F59E0B' : '#FFF9C4',
+                        }}
+                      >
+                        <Text style={{
+                          fontSize: 12, fontWeight: '600',
+                          color: isSelected ? '#FFFFFF' : '#92400E',
+                        }}>
+                          {cat.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {filteredPrices.map((item) => (
+                <PriceCard
+                  key={item.id}
+                  item={item}
+                  historique={valeur.history[item.product]}
+                  selectedMarket={selectedMarket}
+                  onPress={() => setSelectedItem(item)}
+                />
+              ))}
+            </>
+          )}
         </ScrollView>
       </SafeAreaView>
 
       {/* Modal */}
-      {selectedItem && (
-        <PriceDetailModal item={selectedItem} onClose={() => setSelectedItem(null)} />
+      {selectedItem && valeur && (
+        <PriceDetailModal
+          item={selectedItem}
+          historique={valeur.history[selectedItem.product]}
+          date={valeur.lastUpdated}
+          onClose={() => setSelectedItem(null)}
+        />
       )}
     </View>
   );

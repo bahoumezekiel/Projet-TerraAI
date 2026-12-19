@@ -1,16 +1,17 @@
-import { View, Text, Pressable, SafeAreaView } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { enregistrerLocal, useCompte, type Langue } from '../../services/compte';
 
 const LANGUES = [
   {
-    code: 'fr',
+    code: 'fr' as Langue,
     label: 'Français',
     description: 'Interface en français',
     flag: '🇫🇷',
   },
   {
-    code: 'moore',
+    code: 'moore' as Langue,
     label: 'Mooré',
     description: 'Interface en mooré',
     flag: '🇧🇫',
@@ -19,9 +20,10 @@ const LANGUES = [
 
 export default function LangueScreen() {
   const router = useRouter();
+  const { connecte } = useCompte();
 
-  const handleSelect = async (code: string) => {
-    await AsyncStorage.setItem('langue', code);
+  const handleSelect = async (code: Langue) => {
+    await enregistrerLocal({ langue: code });
     router.push('/onboarding/localisation');
   };
 
@@ -104,6 +106,14 @@ export default function LangueScreen() {
             </View>
           </Pressable>
         ))}
+
+        {!connecte && (
+          <Pressable onPress={() => router.push('/connexion')} style={{ padding: 16, alignItems: 'center' }}>
+            <Text style={{ fontSize: 15, fontWeight: '700', color: '#2E5C31' }}>
+              J'ai déjà un compte
+            </Text>
+          </Pressable>
+        )}
       </View>
     </SafeAreaView>
   );

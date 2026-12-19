@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import {
   View, Text, ScrollView, Pressable,
-  TextInput, Switch, StatusBar,
+  TextInput, Switch, StatusBar, ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { DIAGNOSTIC_HISTORY } from '../../../data/mockData';
+import { useHistorique } from '../../../services/historique';
+import { ListeAnalyses, dateLisible } from '../../../components/ListeAnalyses';
 import { useUserProfile } from '../../../hooks/useUserProfile';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useRouter } from 'expo-router';
+import { deconnexion, modifierProfil, pageDepart, useCompte } from '../../../services/compte';
+import { Lien, MessageErreur, messageDe } from '../../../components/Formulaire';
 
 const ALL_CROPS = ['mil', 'sorgho', 'mais', 'coton', 'sesame', 'niebe', 'arachide', 'riz'];
 const CROP_LABELS: Record<string, string> = {
@@ -20,19 +22,10 @@ const CROP_LABELS: Record<string, string> = {
 };
 const CROP_EMOJIS: Record<string, string> = {
   mil: '🌾', sorgho: '🌾', mais: '🌽', riz: '🌾',
-  niebe: '🫘', arachide: '🥜', soja: '🫘',
+  niebe: '🌱', arachide: '🥜', soja: '🌱',
   sesame: '🌱', coton: '🌿',
   tomate: '🍅', oignon: '🧅', gombo: '🌿',
 };
-
-const KPI_DATA = [
-  { label: 'Diagnostics',     value: '12', icon: '🌿', color: '#2E5C31', bg: '#E8F5E9' },
-  { label: 'Scans',           value: '7',  icon: '🐛', color: '#D95C14', bg: '#FFF3E0' },
-  { label: 'Questions IA',    value: '34', icon: '💬', color: '#1565C0', bg: '#E3F2FD' },
-  { label: 'Alertes',         value: '18', icon: '🔔', color: '#6A1B9A', bg: '#F3E5F5' },
-];
-
-const MONTHS = ['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
 
 type TabType = 'profil' | 'activite' | 'parametres';
 
@@ -42,34 +35,47 @@ function getInitiale(nom: string | null): string {
 }
 
 export default function ProfilScreen() {
-  const { profile, loading } = useUserProfile();
+  const router = useRouter();
+  const { profile } = useUserProfile();
+  const { connecte } = useCompte();
+  const { questions, totaux } = useHistorique();
+  const kpis = [
+    { label: 'Diagnostics', value: totaux.disease, icon: '🌿', color: '#2E5C31', bg: '#E8F5E9' },
+    { label: 'Ravageurs', value: totaux.pest, icon: '🐛', color: '#B84A0C', bg: '#FFF3E0' },
+    { label: 'Questions', value: totaux.question, icon: '💬', color: '#1565C0', bg: '#E3F2FD' },
+  ];
   const [activeTab, setActiveTab] = useState<TabType>('profil');
   const [isEditing, setIsEditing] = useState(false);
   const [editNom, setEditNom] = useState('');
-  const [editTel, setEditTel] = useState('');
+  const [enregistre, setEnregistre] = useState(false);
+  const [erreur, setErreur] = useState('');
+  const [confirmeSortie, setConfirmeSortie] = useState(false);
   const [notifications, setNotifications] = useState(true);
   const [offlineMode, setOfflineMode] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
 
   const startEditing = () => {
     setEditNom(profile.nom ?? '');
-    setEditTel(profile.telephone ?? '');
+    setErreur('');
     setIsEditing(true);
   };
 
   const saveEdits = async () => {
-    await AsyncStorage.multiSet([
-      ['user_nom', editNom.trim()],
-      ['user_telephone', editTel.trim()],
-    ]);
-    setIsEditing(false);
+    setErreur('');
+    setEnregistre(true);
+    try {
+      await modifierProfil({ nom: editNom.trim() });
+      setIsEditing(false);
+    } catch (err) {
+      setErreur(messageDe(err));
+    } finally {
+      setEnregistre(false);
+    }
   };
 
-  const resetOnboarding = async () => {
-    await AsyncStorage.multiRemove([
-      'onboarding_done', 'langue', 'region',
-      'cultures', 'user_nom', 'user_telephone', 'user_superficie',
-    ]);
+  const quitter = async () => {
+    await deconnexion();
+    router.replace(pageDepart());
   };
 
   return (
@@ -131,7 +137,7 @@ export default function ProfilScreen() {
 
           {/* KPIs */}
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 16 }}>
-            {KPI_DATA.map((kpi) => (
+            {kpis.map((kpi) => (
               <View key={kpi.label} style={{
                 flex: 1, backgroundColor: 'rgba(255,255,255,0.12)',
                 borderRadius: 14, padding: 10, alignItems: 'center',
@@ -194,6 +200,21 @@ export default function ProfilScreen() {
           {/* ════ ONGLET PROFIL ════ */}
           {activeTab === 'profil' && !isEditing && (
             <View>
+              {!connecte && (
+                <View style={{ backgroundColor: '#FFF3E0', borderRadius: 20, padding: 18, marginBottom: 20 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A' }}>
+                    Vous n'êtes pas connecté
+                  </Text>
+                  <Text style={{ fontSize: 13, color: '#4B5563', marginTop: 4, lineHeight: 19 }}>
+                    Votre profil est gardé seulement sur ce téléphone. Avec un compte, vous le retrouvez si vous changez d'appareil.
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                    <Lien texte="Se connecter" onPress={() => router.push('/connexion')} />
+                    <Lien texte="Créer un compte" onPress={() => router.push('/onboarding/profil')} />
+                  </View>
+                </View>
+              )}
+
               {/* Infos personnelles */}
               <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A', marginBottom: 12 }}>
                 Informations personnelles
@@ -266,9 +287,9 @@ export default function ProfilScreen() {
                 📊 Mes statistiques
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-                {KPI_DATA.map((kpi) => (
+                {kpis.map((kpi) => (
                   <View key={kpi.label} style={{
-                    width: '47%', backgroundColor: kpi.bg,
+                    width: '30%', backgroundColor: kpi.bg,
                     borderRadius: 20, padding: 16, alignItems: 'center',
                     elevation: 2, shadowColor: kpi.color,
                     shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 6,
@@ -300,7 +321,6 @@ export default function ProfilScreen() {
               }}>
                 {[
                   { key: 'nom', label: 'Nom complet', value: editNom, setter: setEditNom, placeholder: 'Votre nom' },
-                  { key: 'tel', label: 'Téléphone', value: editTel, setter: setEditTel, placeholder: '+226 XX XX XX XX' },
                 ].map((field) => (
                   <View key={field.key} style={{ marginBottom: 16 }}>
                     <Text style={{ fontSize: 11, fontWeight: '700', color: '#9CA3AF', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.5 }}>
@@ -323,6 +343,7 @@ export default function ProfilScreen() {
                 ))}
               </View>
 
+              <MessageErreur>{erreur}</MessageErreur>
               <View style={{ flexDirection: 'row', gap: 12 }}>
                 <Pressable
                   onPress={() => setIsEditing(false)}
@@ -336,14 +357,18 @@ export default function ProfilScreen() {
                 </Pressable>
                 <Pressable
                   onPress={saveEdits}
+                  disabled={enregistre || editNom.trim().length < 2}
                   style={{
                     flex: 1, borderRadius: 16, paddingVertical: 16,
-                    alignItems: 'center', backgroundColor: '#2E5C31',
+                    alignItems: 'center',
+                    backgroundColor: editNom.trim().length < 2 ? '#D1D5DB' : '#2E5C31',
                     elevation: 4, shadowColor: '#2E5C31',
                     shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.3, shadowRadius: 6,
                   }}
                 >
-                  <Text style={{ fontWeight: '700', color: '#FFFFFF', fontSize: 15 }}>Enregistrer</Text>
+                  {enregistre
+                    ? <ActivityIndicator color="#FFFFFF" />
+                    : <Text style={{ fontWeight: '700', color: '#FFFFFF', fontSize: 15 }}>Enregistrer</Text>}
                 </Pressable>
               </View>
             </View>
@@ -356,74 +381,21 @@ export default function ProfilScreen() {
                 Historique des activités
               </Text>
 
-              {/* Diagnostics récents */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#9CA3AF', marginBottom: 10, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                Diagnostics récents
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#6B7280', marginBottom: 10 }}>
+                Photos analysées
               </Text>
-              {DIAGNOSTIC_HISTORY.map((item) => {
-                const date = new Date(item.date);
-                const severityColor = item.disease.severity === 'élevé' ? '#DC2626'
-                  : item.disease.severity === 'modéré' ? '#D97706' : '#16A34A';
-                return (
-                  <View key={item.id} style={{
-                    backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden',
-                    marginBottom: 12, flexDirection: 'row',
-                    elevation: 3, shadowColor: '#000',
-                    shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.07, shadowRadius: 6,
-                  }}>
-                    <Image
-                      style={{ width: 90, height: 90 }}
-                      source={{ uri: item.imageUri }}
-                      contentFit="cover"
-                    />
-                    <View style={{ width: 4, backgroundColor: severityColor }} />
-                    <View style={{ flex: 1, padding: 12, justifyContent: 'space-between' }}>
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#1A1A1A' }} numberOfLines={1}>
-                        {item.disease.name}
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#6B7280' }}>{item.cropType}</Text>
-                      <Text style={{ fontSize: 11, color: '#9CA3AF' }}>
-                        {date.getDate()} {MONTHS[date.getMonth()]} {date.getFullYear()}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              })}
+              <ListeAnalyses />
 
-              {/* Timeline */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#9CA3AF', marginTop: 8, marginBottom: 14, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                Chronologie
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#6B7280', marginTop: 24, marginBottom: 10 }}>
+                Questions posées à l'assistant
               </Text>
-              {[
-                { time: "Aujourd'hui 08:12", action: 'Diagnostic maladie — Sorgho',     icon: '🌿', color: '#2E5C31' },
-                { time: 'Hier 15:34',        action: 'Question IA sur les prix',         icon: '💬', color: '#1565C0' },
-                { time: '01/06 09:00',       action: 'Scan ravageurs — Champ maïs',      icon: '🐛', color: '#D95C14' },
-                { time: '30/05 11:22',       action: 'Consultation calendrier agricole', icon: '📅', color: '#6A1B9A' },
-                { time: '28/05 16:45',       action: 'Diagnostic maladie — Sorgho',      icon: '🌿', color: '#2E5C31' },
-              ].map((act, i, arr) => (
-                <View key={i} style={{ flexDirection: 'row', gap: 14, marginBottom: 4 }}>
-                  {/* Icône + ligne */}
-                  <View style={{ alignItems: 'center', width: 40 }}>
-                    <View style={{
-                      width: 40, height: 40, borderRadius: 14,
-                      backgroundColor: `${act.color}15`,
-                      alignItems: 'center', justifyContent: 'center',
-                    }}>
-                      <Text style={{ fontSize: 18 }}>{act.icon}</Text>
-                    </View>
-                    {i < arr.length - 1 && (
-                      <View style={{ width: 2, flex: 1, backgroundColor: '#E8E3D8', marginTop: 4, marginBottom: 4, minHeight: 20 }} />
-                    )}
-                  </View>
-                  {/* Contenu */}
-                  <View style={{ flex: 1, paddingTop: 8, paddingBottom: 20 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '600', color: '#1A1A1A' }}>
-                      {act.action}
-                    </Text>
-                    <Text style={{ fontSize: 12, color: '#9CA3AF', marginTop: 3 }}>
-                      {act.time}
-                    </Text>
-                  </View>
+              {questions.length === 0 && (
+                <Text style={{ fontSize: 14, color: '#6B7280' }}>Aucune question pour l'instant.</Text>
+              )}
+              {questions.map((q) => (
+                <View key={q.id} style={{ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#E8E3D8' }}>
+                  <Text style={{ fontSize: 14, color: '#1A1A1A', lineHeight: 20 }}>{q.texte}</Text>
+                  <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 3 }}>{dateLisible(q.date)}</Text>
                 </View>
               ))}
             </View>
@@ -518,7 +490,7 @@ export default function ProfilScreen() {
                 Configuration
               </Text>
               <Pressable
-                onPress={resetOnboarding}
+                onPress={() => router.push('/onboarding/langue')}
                 style={{
                   backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16,
                   flexDirection: 'row', alignItems: 'center', gap: 14,
@@ -543,6 +515,30 @@ export default function ProfilScreen() {
                 </View>
                 <Ionicons name="chevron-forward" size={18} color="#D1D5DB" />
               </Pressable>
+
+              {/* Compte */}
+              {connecte && (
+                <View style={{
+                  backgroundColor: '#FFFFFF', borderRadius: 20, marginBottom: 20,
+                  borderWidth: 1.5, borderColor: '#E8E3D8',
+                }}>
+                  <Lien texte="Changer mon mot de passe" onPress={() => router.push('/mot-de-passe')} />
+                  <View style={{ height: 1, backgroundColor: '#F5F0E8' }} />
+                  {confirmeSortie ? (
+                    <View style={{ padding: 16 }}>
+                      <Text style={{ fontSize: 14, color: '#1A1A1A', textAlign: 'center', lineHeight: 20 }}>
+                        Votre profil et votre historique seront effacés de ce téléphone. Votre compte garde le profil, mais pas l'historique.
+                      </Text>
+                      <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+                        <Lien texte="Annuler" onPress={() => setConfirmeSortie(false)} />
+                        <Lien texte="Oui, me déconnecter" onPress={quitter} />
+                      </View>
+                    </View>
+                  ) : (
+                    <Lien texte="Se déconnecter" onPress={() => setConfirmeSortie(true)} />
+                  )}
+                </View>
+              )}
 
               {/* À propos */}
               <LinearGradient

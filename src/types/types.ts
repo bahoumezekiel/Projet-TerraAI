@@ -1,40 +1,11 @@
 // src/types/types.ts
 
-export type SeverityLevel = 'faible' | 'modéré' | 'élevé';
-
-export type Disease = {
-  id: string;
-  name: string;
-  severity: SeverityLevel;
-  description: string;
-  treatments: string[];
-  prevention: string[];
-  affectedCrops: string[];
-};
-
-export type Pest = {
-  id: string;
-  name: string;
-  scientificName: string;
-  infectionRate: number;
-  description: string;
-  treatments: string[];
-  prevention: string[];
-};
-
-export type DiagnosticHistory = {
-  id: string;
-  date: string;
-  imageUri: string;
-  disease: Disease;
-  cropType: string;
-};
-
 export type ChatMessage = {
   id: string;
+  date: number;
   role: 'user' | 'assistant';
   content: string;
-  timestamp: string;
+  sources?: { title: string; url: string }[];
 };
 
 export type MarketPrice = {
@@ -48,16 +19,6 @@ export type MarketPrice = {
   }[];
   lastUpdated: string;
   category: 'céréale' | 'légumineuse' | 'oléagineux' | 'maraîcher';
-};
-
-export type UserProfile = {
-  name: string;
-  phone: string;
-  region: string;
-  village: string;
-  crops: string[];
-  surface: string;
-  memberSince: string;
 };
 
 export type CropCalendar = {

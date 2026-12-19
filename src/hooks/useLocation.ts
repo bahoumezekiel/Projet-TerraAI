@@ -10,6 +10,9 @@ type LocationState = {
   loading: boolean;
 };
 
+const CLE = 'user_location';
+const ATTENTE_GPS_MS = 12000;
+
 export function useLocation() {
   const [state, setState] = useState<LocationState>({
     granted: false,
@@ -21,35 +24,28 @@ export function useLocation() {
 
   useEffect(() => {
     (async () => {
-      // Vérifier si on a déjà une position sauvegardée
-      const cached = await AsyncStorage.getItem('user_location');
-      if (cached) {
-        setState({ ...JSON.parse(cached), loading: false });
-        return;
-      }
+      // La dernière position connue s'affiche tout de suite, puis on la met à jour.
+      const cached = await AsyncStorage.getItem(CLE);
+      if (cached) setState({ ...JSON.parse(cached), loading: false });
 
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setState((prev) => ({ ...prev, granted: false, loading: false }));
-        return;
-      }
+      if (status !== 'granted') throw new Error('Position refusée');
 
-      const location = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-
+      // Sans GPS, la réponse peut ne jamais venir.
+      const location = await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        new Promise<never>((_, refuser) => setTimeout(() => refuser(new Error('GPS trop long')), ATTENTE_GPS_MS)),
+      ]);
       const { latitude, longitude } = location.coords;
 
-      // Reverse geocoding pour avoir la ville
-      const geocode = await Location.reverseGeocodeAsync({ latitude, longitude });
-      const city = geocode[0]?.city ?? geocode[0]?.region ?? 'Burkina Faso';
+      // Le nom de la ville demande du réseau : sans lui, on garde la position.
+      const geocode = await Location.reverseGeocodeAsync({ latitude, longitude }).catch(() => []);
+      const city = geocode[0]?.city ?? geocode[0]?.region ?? null;
 
       const result = { granted: true, latitude, longitude, city, loading: false };
       setState(result);
-
-      // Sauvegarder en cache
-      await AsyncStorage.setItem('user_location', JSON.stringify(result));
-    })();
+      if (city) await AsyncStorage.setItem(CLE, JSON.stringify(result));
+    })().catch(() => setState((prev) => ({ ...prev, loading: false })));
   }, []);
 
   return state;

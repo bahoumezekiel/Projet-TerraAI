@@ -1,30 +1,53 @@
-import { useState, useRef, useEffect } from 'react';
+import { useCallback, useState, useRef, useEffect } from 'react';
 import {
   View, Text, TextInput, ScrollView,
-  Pressable, KeyboardAvoidingView, Platform, StatusBar,
+  Pressable, KeyboardAvoidingView, Linking, Platform, StatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { AI_RESPONSES, QUICK_QUESTIONS } from '../../../data/mockData';
+import { useFocusEffect } from 'expo-router';
+import { demanderAssistant, type Source } from '../../../services/api';
+import { ajouterMessage, useHistorique, viderConversation } from '../../../services/historique';
+import { Lien, MessageErreur, messageDe } from '../../../components/Formulaire';
 import { useUserProfile } from '../../../hooks/useUserProfile';
 import { useSpeech } from '../../../hooks/useSpeech';
 import type { ChatMessage } from '../../../types/types';
 
-function getAIResponse(userInput: string, key?: string): string {
-  if (key && AI_RESPONSES[key]) return AI_RESPONSES[key];
-  const input = userInput.toLowerCase();
-  if (input.includes('semis') || input.includes('planter') || input.includes('semer')) return AI_RESPONSES.semis;
-  if (input.includes('météo') || input.includes('pluie') || input.includes('temps')) return AI_RESPONSES.meteo;
-  if (input.includes('prix') || input.includes('marché') || input.includes('vendre')) return AI_RESPONSES.prix;
-  if (input.includes('maladie') || input.includes('ravageur') || input.includes('insecte')) return AI_RESPONSES.maladie;
-  if (input.includes('engrais') || input.includes('fertilisant') || input.includes('npk')) return AI_RESPONSES.engrais;
-  return `Merci pour votre question sur "${userInput}".\n\nJe suis votre assistant agricole pour le Burkina Faso. Je peux vous aider avec :\n\n🌾 Conseils de semis\n☁️ Prévisions météo\n📊 Prix des marchés\n🐛 Maladies et ravageurs\n🌱 Fertilisation`;
+const ACCUEIL = `Bonjour ! Je suis l'assistant TerraAI. Posez-moi vos questions sur vos cultures : semis, engrais, maladies, ravageurs, récolte ou vente.
+
+Je ne connais pas les prix ni la météo du jour.`;
+
+const QUESTIONS_RAPIDES = [
+  '🌾 Quand semer le mil ?',
+  '🐛 Comment lutter contre la chenille légionnaire ?',
+  '🌱 Quel engrais pour le maïs ?',
+  '🧅 Comment conserver les oignons ?',
+];
+
+function heureDe(ms: number) {
+  const n = new Date(ms);
+  return `${n.getHours().toString().padStart(2, '0')}:${n.getMinutes().toString().padStart(2, '0')}`;
 }
 
-function getTime() {
-  const n = new Date();
-  return `${n.getHours().toString().padStart(2, '0')}:${n.getMinutes().toString().padStart(2, '0')}`;
+/** Texte lisible à voix haute : sans puces ni émojis. */
+const pourLaVoix = (t: string) =>
+  t.replace(/^\s*[-•]\s*/gm, '').replace(/\p{Extended_Pictographic}/gu, '').replace(/\n+/g, '. ');
+
+/** Sites consultés pour trouver des acheteurs. */
+function Sources({ sources }: { sources: Source[] }) {
+  const liens = sources.filter((s) => /^https?:\/\//i.test(s.url));
+  if (liens.length === 0) return null;
+  return (
+    <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: '#F0EBE0', paddingTop: 8 }}>
+      <Text style={{ fontSize: 12, fontWeight: '700', color: '#6B7280' }}>Sites consultés</Text>
+      {liens.map((s) => (
+        <Pressable key={s.url} onPress={() => Linking.openURL(s.url).catch(() => {})} accessibilityRole="link" style={{ paddingVertical: 6 }}>
+          <Text style={{ fontSize: 13, color: '#1565C0' }} numberOfLines={1}>{s.title || s.url}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
 }
 
 // ─── Rendu message formaté ─────────────────────────────────────────────────
@@ -88,16 +111,19 @@ function ChatBubble({ message, onSpeak }: { message: ChatMessage; onSpeak?: (tex
             {message.content}
           </Text>
         ) : (
-          <MessageText content={message.content} />
+          <>
+            <MessageText content={message.content} />
+            {message.sources && <Sources sources={message.sources} />}
+          </>
         )}
       </View>
 
       {/* Timestamp + bouton écouter */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, paddingHorizontal: 4 }}>
-        <Text style={{ fontSize: 11, color: '#9CA3AF' }}>{message.timestamp}</Text>
+        <Text style={{ fontSize: 11, color: '#9CA3AF' }}>{message.date ? heureDe(message.date) : ''}</Text>
         {!isUser && onSpeak && (
-          <Pressable onPress={() => onSpeak(message.content)}>
-            <Ionicons name="volume-medium-outline" size={14} color="#9CA3AF" />
+          <Pressable onPress={() => onSpeak(message.content)} hitSlop={12} accessibilityRole="button" accessibilityLabel="Écouter">
+            <Ionicons name="volume-medium-outline" size={18} color="#6B7280" />
           </Pressable>
         )}
       </View>
@@ -145,58 +171,66 @@ export default function AssistantScreen() {
   const { profile } = useUserProfile();
   const { speak, stop, isSpeaking } = useSpeech();
 
-  const [messages, setMessages] = useState<ChatMessage[]>([{
-    id: '0',
-    role: 'assistant',
-    content: AI_RESPONSES.default,
-    timestamp: getTime(),
-  }]);
+  const { conversation } = useHistorique();
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [echec, setEchec] = useState<{ question: string; message: string } | null>(null);
   const scrollRef = useRef<ScrollView>(null);
+  const demande = useRef(0); // ignore la réponse si la conversation a été effacée
+  const visible = useRef(false);
 
   useEffect(() => {
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
-  }, [messages, isTyping]);
+    const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    return () => clearTimeout(t);
+  }, [conversation, isTyping, echec]);
+
+  useEffect(() => () => { demande.current++; }, []);
+
+  // La voix ne continue pas, et ne démarre pas, sur un autre écran.
+  useFocusEffect(useCallback(() => {
+    visible.current = true;
+    return () => { visible.current = false; stop(); };
+  }, [stop]));
 
   const handleSpeak = (text: string) => {
-    const clean = text.replace(/\*\*/g, '').replace(/[#•]/g, '').replace(/\n+/g, '. ');
     if (isSpeaking) { stop(); return; }
-    speak(clean);
+    speak(pourLaVoix(text));
   };
 
-  const sendMessage = (text: string, key?: string) => {
-    if (!text.trim()) return;
-    const userMsg: ChatMessage = {
-      id: Date.now().toString(),
-      role: 'user',
-      content: text,
-      timestamp: getTime(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setInputText('');
+  /** Envoie la question, avec les échanges précédents pour que la suite soit comprise. */
+  const demander = async (question: string, precedentes: ChatMessage[]) => {
+    const n = ++demande.current;
+    setEchec(null);
     setIsTyping(true);
+    const historique = precedentes.slice(-10).map(({ role, content }) => ({ role, content }));
+    try {
+      const { response, sources } = await demanderAssistant({
+        message: question, region: profile.regionLabel, cultures: profile.cultures, historique,
+      });
+      if (n !== demande.current) return;
+      await ajouterMessage({ role: 'assistant', content: response, sources });
+      if (visible.current) speak(pourLaVoix(response));
+    } catch (err) {
+      if (n === demande.current) setEchec({ question, message: messageDe(err) });
+    } finally {
+      if (n === demande.current) setIsTyping(false);
+    }
+  };
 
-    setTimeout(() => {
-      const response = getAIResponse(text, key);
-      const aiMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: response,
-        timestamp: getTime(),
-      };
-      setMessages((prev) => [...prev, aiMsg]);
-      setIsTyping(false);
-
-      // Lecture automatique
-      const clean = response.replace(/\*\*/g, '').replace(/[#•]/g, '').replace(/\n+/g, '. ');
-      speak(clean);
-    }, 600 + Math.random() * 900);
+  const sendMessage = (text: string) => {
+    const question = text.trim();
+    if (!question || isTyping) return;
+    setInputText('');
+    ajouterMessage({ role: 'user', content: question });
+    demander(question, conversation);
   };
 
   const resetConversation = () => {
+    demande.current++;
     stop();
-    setMessages([{ id: '0', role: 'assistant', content: AI_RESPONSES.default, timestamp: getTime() }]);
+    setEchec(null);
+    setIsTyping(false);
+    viderConversation();
   };
 
   return (
@@ -217,10 +251,8 @@ export default function AssistantScreen() {
                 🤖 Assistant IA
               </Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
-                <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#69F0AE' }} />
                 <Text style={{ color: '#A5D6A7', fontSize: 12 }}>
-                  Agentic AI · Actif
-                  {profile.nom ? ` · Bonjour ${profile.nom.split(' ')[0]}` : ''}
+                  {profile.nom ? `Bonjour ${profile.nom.split(' ')[0]}` : 'Vos questions sur vos cultures'}
                 </Text>
               </View>
             </View>
@@ -267,7 +299,8 @@ export default function AssistantScreen() {
             showsVerticalScrollIndicator={false}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           >
-            {messages.map((msg) => (
+            <ChatBubble message={{ id: 'accueil', date: 0, role: 'assistant', content: ACCUEIL }} />
+            {conversation.map((msg) => (
               <ChatBubble
                 key={msg.id}
                 message={msg}
@@ -275,6 +308,12 @@ export default function AssistantScreen() {
               />
             ))}
             {isTyping && <TypingIndicator />}
+            {echec && !isTyping && (
+              <View>
+                <MessageErreur>{echec.message}</MessageErreur>
+                <Lien texte="Réessayer" onPress={() => demander(echec.question, conversation.slice(0, -1))} />
+              </View>
+            )}
             <View style={{ height: 8 }} />
           </ScrollView>
 
@@ -285,10 +324,11 @@ export default function AssistantScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}
             >
-              {QUICK_QUESTIONS.map((item) => (
+              {QUESTIONS_RAPIDES.map((q) => (
                 <Pressable
-                  key={item.id}
-                  onPress={() => sendMessage(item.text, item.key)}
+                  key={q}
+                  disabled={isTyping}
+                  onPress={() => sendMessage(q.replace(/^\S+\s/, ''))}
                   style={{
                     backgroundColor: '#FFFFFF',
                     borderRadius: 20,
@@ -304,7 +344,7 @@ export default function AssistantScreen() {
                   }}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '600', color: '#2E5C31' }}>
-                    {item.text}
+                    {q}
                   </Text>
                 </Pressable>
               ))}
@@ -332,6 +372,7 @@ export default function AssistantScreen() {
               value={inputText}
               onChangeText={setInputText}
               multiline
+              maxLength={1000}
               onSubmitEditing={() => sendMessage(inputText)}
             />
             <Pressable

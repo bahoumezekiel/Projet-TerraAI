@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { enregistrerLocal } from '../../services/compte';
 
 const REGIONS = [
   { code: 'boucle-mouhoun', label: 'Boucle du Mouhoun', chef: 'Dédougou' },
@@ -26,7 +26,7 @@ export default function LocalisationScreen() {
 
   const handleNext = async () => {
     if (!selected) return;
-    await AsyncStorage.setItem('region', selected);
+    await enregistrerLocal({ region: selected });
     router.push('/onboarding/cultures');
   };
 

@@ -2,16 +2,16 @@ import { useState } from 'react';
 import { View, Text, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { enregistrerLocal } from '../../services/compte';
 
 const CULTURES = [
   { id: 'mil', label: 'Mil', emoji: '🌾', categorie: 'Céréale' },
   { id: 'sorgho', label: 'Sorgho', emoji: '🌾', categorie: 'Céréale' },
   { id: 'mais', label: 'Maïs', emoji: '🌽', categorie: 'Céréale' },
   { id: 'riz', label: 'Riz', emoji: '🌾', categorie: 'Céréale' },
-  { id: 'niebe', label: 'Niébé', emoji: '🫘', categorie: 'Légumineuse' },
+  { id: 'niebe', label: 'Niébé', emoji: '🌱', categorie: 'Légumineuse' },
   { id: 'arachide', label: 'Arachide', emoji: '🥜', categorie: 'Légumineuse' },
-  { id: 'soja', label: 'Soja', emoji: '🫘', categorie: 'Légumineuse' },
+  { id: 'soja', label: 'Soja', emoji: '🌱', categorie: 'Légumineuse' },
   { id: 'sesame', label: 'Sésame', emoji: '🌱', categorie: 'Oléagineux' },
   { id: 'coton', label: 'Coton', emoji: '🌿', categorie: 'Oléagineux' },
   { id: 'tomate', label: 'Tomate', emoji: '🍅', categorie: 'Maraîcher' },
@@ -36,7 +36,7 @@ export default function CulturesScreen() {
 
   const handleNext = async () => {
     if (selected.length === 0) return;
-    await AsyncStorage.setItem('cultures', JSON.stringify(selected));
+    await enregistrerLocal({ cultures: selected });
     router.push('/onboarding/profil');
   };
 

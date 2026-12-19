@@ -1,33 +1,17 @@
-import { ScrollView, View, Text, Pressable, StatusBar } from 'react-native';
+import { RefreshControl, ScrollView, View, Text, Pressable, StatusBar } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import {
-  WEATHER_DATA,
-  MARKET_PRICES,
-  DASHBOARD_ALERTS,
-} from '@/data/mockData';
 import { useUserProfile } from '../../../hooks/useUserProfile';
 import { useLocation } from '../../../hooks/useLocation';
-import type { MarketPrice } from '../../../types/types';
-
-interface Alert {
-  id: string;
-  type: 'warning' | 'info' | 'success';
-  icon: string;
-  title: string;
-  message: string;
-  time: string;
-}
-
-interface ForecastDay {
-  day: string;
-  min: number;
-  max: number;
-  icon: string;
-}
+import { CHEFS_LIEUX } from '../../../data/regions';
+import {
+  alertesMeteo, joursAVenir, useMeteo, usePrix, type AlerteMeteo, type Icone,
+} from '../../../services/donnees';
+import { dateLisible } from '../../../components/ListeAnalyses';
+import { SansDonnees } from '../../../components/EtatDonnees';
+import { PrixOfficiels } from '../../../components/PrixOfficiels';
 
 interface QuickAction {
   id: string;
@@ -49,7 +33,7 @@ const QUICK_ACTIONS: QuickAction[] = [
 
 const CULTURE_EMOJIS: Record<string, string> = {
   mil: '🌾', sorgho: '🌾', mais: '🌽', riz: '🌾',
-  niebe: '🫘', arachide: '🥜', soja: '🫘',
+  niebe: '🌱', arachide: '🥜', soja: '🌱',
   sesame: '🌱', coton: '🌿',
   tomate: '🍅', oignon: '🧅', gombo: '🌿',
 };
@@ -74,11 +58,18 @@ function getInitiale(nom: string | null): string {
 }
 
 // ─── Météo ────────────────────────────────────────────────────────────────────
-function WeatherCard({ city }: { city: string }) {
-  const w = WEATHER_DATA as {
-    temperature: number; condition: string;
-    humidity: number; icon: string; forecast: ForecastDay[];
-  };
+const EMOJIS_METEO: Record<Icone, string> = {
+  sunny: '☀️', 'partly-sunny': '⛅', cloudy: '☁️', rainy: '🌧️', thunderstorm: '⛈️',
+};
+
+function WeatherCard({ lieu, meteo }: { lieu: string; meteo: ReturnType<typeof useMeteo> }) {
+  const w = meteo.valeur;
+  const jours = w ? joursAVenir(w, meteo.recu) : [];
+  if (!w || jours.length === 0) {
+    return (
+      <SansDonnees quoi="de la météo" chargement={meteo.chargement} erreur={meteo.erreur} reessayer={meteo.actualiser} />
+    );
+  }
 
   return (
     <View style={{
@@ -92,50 +83,53 @@ function WeatherCard({ city }: { city: string }) {
       shadowRadius: 8,
     }}>
       <LinearGradient
-        colors={['#1B4D3E', '#2E7D52', '#388E3C']}
+        colors={['#1B4D3E', '#256B45', '#2E7D32']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={{ padding: 20 }}
       >
-        {/* Ville + condition */}
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
           <View style={{ flex: 1 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
-              <Ionicons name="location" size={13} color="#A5D6A7" />
-              <Text style={{ color: '#A5D6A7', fontSize: 12 }}>{city}</Text>
+              <Ionicons name="location" size={13} color="#C8E6C9" />
+              <Text style={{ color: '#C8E6C9', fontSize: 12, flexShrink: 1 }}>{lieu}</Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
               <Text style={{ fontSize: 56, fontWeight: '800', color: '#FFFFFF', lineHeight: 60 }}>
                 {w.temperature}°
               </Text>
-              <Text style={{ fontSize: 32, marginBottom: 6 }}>{w.icon}</Text>
+              <Text style={{ fontSize: 32, marginBottom: 6 }}>{EMOJIS_METEO[w.icon]}</Text>
             </View>
-            <Text style={{ color: '#C8E6C9', fontSize: 13, marginTop: 2 }}>{w.condition}</Text>
-            <View style={{ flexDirection: 'row', gap: 16, marginTop: 10 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <Ionicons name="water" size={13} color="#A5D6A7" />
-                <Text style={{ color: '#A5D6A7', fontSize: 12 }}>{w.humidity}% humidité</Text>
-              </View>
-            </View>
+            <Text style={{ color: '#FFFFFF', fontSize: 13, marginTop: 2 }}>{w.condition}</Text>
+            <Text style={{ color: '#C8E6C9', fontSize: 12, marginTop: 10, lineHeight: 18 }}>
+              Risque de pluie : {w.rainChance} %{'\n'}
+              Humidité : {w.humidity} %{'\n'}
+              Vent : {w.windSpeed} km/h
+            </Text>
           </View>
 
           {/* Prévisions */}
-          <View style={{
-            backgroundColor: 'rgba(0,0,0,0.15)',
-            borderRadius: 14,
-            padding: 12,
-            gap: 6,
-          }}>
-            {w.forecast.map((day) => (
-              <View key={day.day} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Text style={{ color: '#C8E6C9', fontSize: 11, width: 28 }}>{day.day}</Text>
-                <Text style={{ fontSize: 13 }}>{day.icon}</Text>
-                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '600' }}>
-                  {day.min}°/{day.max}°
-                </Text>
+          <View style={{ backgroundColor: 'rgba(0,0,0,0.18)', borderRadius: 14, padding: 12, gap: 10 }}>
+            {jours.map((j) => (
+              <View key={j.day}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, width: 34 }}>{j.dans === 0 ? 'Auj.' : j.day}</Text>
+                  <Text style={{ fontSize: 14 }}>{EMOJIS_METEO[j.icon]}</Text>
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '600' }}>
+                    {j.tempMin}° / {j.tempMax}°
+                  </Text>
+                </View>
+                <Text style={{ color: '#C8E6C9', fontSize: 11, marginTop: 1 }}>pluie {j.rainChance} %</Text>
               </View>
             ))}
           </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14 }}>
+          <Ionicons name={meteo.erreur ? 'cloud-offline-outline' : 'time-outline'} size={14} color={meteo.erreur ? '#FFE082' : '#C8E6C9'} />
+          <Text style={{ color: meteo.erreur ? '#FFE082' : '#C8E6C9', fontSize: 12, fontWeight: '600', flex: 1 }}>
+            {meteo.erreur ? 'Pas de mise à jour possible. Météo reçue : ' : 'Météo reçue : '}{dateLisible(meteo.recu)}
+          </Text>
         </View>
       </LinearGradient>
     </View>
@@ -191,100 +185,24 @@ function QuickActionCard({ action, onPress }: { action: QuickAction; onPress: ()
 }
 
 // ─── Alerte ───────────────────────────────────────────────────────────────────
-function AlertCard({ alert }: { alert: Alert }) {
-  const config = {
-    warning: { bg: '#FFFBEB', border: '#F59E0B', text: '#92400E', iconBg: '#FEF3C7' },
-    info:    { bg: '#EFF6FF', border: '#3B82F6', text: '#1E40AF', iconBg: '#DBEAFE' },
-    success: { bg: '#F0FDF4', border: '#22C55E', text: '#166534', iconBg: '#DCFCE7' },
-  };
-  const c = config[alert.type];
-
+function AlertCard({ alerte }: { alerte: AlerteMeteo }) {
   return (
     <View style={{
-      backgroundColor: c.bg,
+      backgroundColor: '#FFFBEB',
       borderRadius: 16,
       padding: 14,
       marginBottom: 10,
       flexDirection: 'row',
       alignItems: 'flex-start',
       gap: 12,
-      elevation: 2,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 1 },
-      shadowOpacity: 0.06,
-      shadowRadius: 4,
-      borderLeftWidth: 4,
-      borderLeftColor: c.border,
     }}>
-      <View style={{
-        width: 38,
-        height: 38,
-        borderRadius: 12,
-        backgroundColor: c.iconBg,
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-      }}>
-        <Text style={{ fontSize: 18 }}>{alert.icon}</Text>
-      </View>
+      <Text style={{ fontSize: 24 }}>{alerte.icone}</Text>
       <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 13, fontWeight: '700', color: c.text, marginBottom: 2 }}>
-          {alert.title}
+        <Text style={{ fontSize: 14, fontWeight: '700', color: '#92400E', marginBottom: 2 }}>
+          {alerte.titre}
         </Text>
-        <Text style={{ fontSize: 12, color: c.text, opacity: 0.8, lineHeight: 17 }}>
-          {alert.message}
-        </Text>
-        <Text style={{ fontSize: 11, color: c.text, opacity: 0.5, marginTop: 4 }}>
-          {alert.time}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
-// ─── Prix ─────────────────────────────────────────────────────────────────────
-function PrixRow({ item, index, total }: { item: MarketPrice; index: number; total: number }) {
-  const ouagaPrice = item.prices.find((p) => p.market === 'Ouagadougou');
-  const isPositive = (ouagaPrice?.variation ?? 0) >= 0;
-  const isLast = index === total - 1;
-
-  return (
-    <View style={{
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: 16,
-      paddingVertical: 14,
-      borderBottomWidth: isLast ? 0 : 1,
-      borderBottomColor: '#F5F0E8',
-    }}>
-      <Text style={{ fontSize: 22, marginRight: 12 }}>
-        {item.category === 'céréale' ? '🌾'
-          : item.category === 'légumineuse' ? '🫘'
-          : item.category === 'oléagineux' ? '🥜'
-          : '🍅'}
-      </Text>
-      <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: '#1A1A1A' }}>
-        {item.product}
-      </Text>
-      <Text style={{ fontSize: 13, color: '#6B7280', marginRight: 10 }}>
-        {ouagaPrice?.price} FCFA
-      </Text>
-      <View style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 3,
-        backgroundColor: isPositive ? '#F0FDF4' : '#FFF1F2',
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 20,
-      }}>
-        <Ionicons
-          name={isPositive ? 'trending-up' : 'trending-down'}
-          size={12}
-          color={isPositive ? '#16A34A' : '#DC2626'}
-        />
-        <Text style={{ fontSize: 11, fontWeight: '700', color: isPositive ? '#16A34A' : '#DC2626' }}>
-          {Math.abs(ouagaPrice?.variation ?? 0)}%
+        <Text style={{ fontSize: 13, color: '#92400E', lineHeight: 18 }}>
+          {alerte.message}
         </Text>
       </View>
     </View>
@@ -299,7 +217,16 @@ export default function HomeScreen() {
 
   const displayCity = location.city ?? profile.regionLabel ?? 'Burkina Faso';
   const displayNom = profile.nom ?? 'Agriculteur';
-  const topPrices = MARKET_PRICES.slice(0, 3);
+
+  // Position du téléphone, sinon chef-lieu de la région, sinon la capitale.
+  const chefLieu = CHEFS_LIEUX[profile.region ?? ''] ?? CHEFS_LIEUX.centre;
+  const lieu = location.loading ? null
+    : location.latitude !== null && location.longitude !== null
+      ? { lat: location.latitude, lon: location.longitude, nom: location.city ?? 'Votre position' }
+      : { ...chefLieu, nom: chefLieu.ville };
+  const meteo = useMeteo(lieu);
+  const prix = usePrix();
+  const alertes = meteo.valeur ? alertesMeteo(meteo.valeur, meteo.recu) : [];
 
   return (
     <View style={{ flex: 1, backgroundColor: '#F5F2EB' }}>
@@ -403,9 +330,24 @@ export default function HomeScreen() {
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
+          refreshControl={
+            <RefreshControl
+              refreshing={meteo.chargement && meteo.valeur !== null}
+              onRefresh={() => { meteo.actualiser(); prix.actualiser(); }}
+              colors={['#2E5C31']}
+              tintColor="#2E5C31"
+            />
+          }
         >
           {/* Météo */}
-          <WeatherCard city={displayCity} />
+          <WeatherCard lieu={lieu?.nom ?? displayCity} meteo={meteo} />
+
+          {/* Alertes tirées des prévisions */}
+          {alertes.length > 0 && (
+            <View style={{ marginBottom: 14 }}>
+              {alertes.map((a) => <AlertCard key={a.id} alerte={a} />)}
+            </View>
+          )}
 
           {/* Mes cultures */}
           {profile.cultures.length > 0 && (
@@ -455,79 +397,22 @@ export default function HomeScreen() {
             ))}
           </View>
 
-          {/* Alertes */}
+          {/* Prix */}
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A' }}>
-              Alertes du jour
+              Prix des récoltes
             </Text>
-            <View style={{
-              backgroundColor: '#D95C14',
-              borderRadius: 20,
-              paddingHorizontal: 10,
-              paddingVertical: 3,
-            }}>
-              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>
-                {DASHBOARD_ALERTS.length}
-              </Text>
-            </View>
-          </View>
-          {DASHBOARD_ALERTS.map((alert: Alert) => (
-            <AlertCard key={alert.id} alert={alert} />
-          ))}
-
-          {/* Prix */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 12 }}>
-            <Text style={{ fontSize: 15, fontWeight: '700', color: '#1A1A1A' }}>
-              Prix du jour
-            </Text>
-            <Pressable onPress={() => router.push('/(app)/(tabs)/marche')}>
+            <Pressable onPress={() => router.push('/(app)/(tabs)/marche')} hitSlop={10}>
               <Text style={{ fontSize: 13, fontWeight: '600', color: '#2E5C31' }}>
-                Voir tout →
+                Prix par marché →
               </Text>
             </Pressable>
           </View>
-
-          <View style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: 20,
-            overflow: 'hidden',
-            elevation: 3,
-            shadowColor: '#000',
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.08,
-            shadowRadius: 8,
-            marginBottom: 20,
-          }}>
-            {topPrices.map((item, index) => (
-              <PrixRow key={item.id} item={item} index={index} total={topPrices.length} />
-            ))}
-          </View>
-
-          {/* Banner saisonnier */}
-          <View style={{ borderRadius: 20, overflow: 'hidden', height: 150 }}>
-            <Image
-              style={{ width: '100%', height: '100%' }}
-              source={{ uri: 'https://miaoda-site-img.s3cdn.medo.dev/images/KLing_c121d376-9618-46ff-bb92-34658316e70a.jpg' }}
-              contentFit="cover"
-            />
-            <LinearGradient
-              colors={['transparent', 'rgba(0,0,0,0.7)']}
-              style={{
-                position: 'absolute',
-                bottom: 0,
-                left: 0,
-                right: 0,
-                padding: 16,
-              }}
-            >
-              <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
-                🌾 Saison des pluies 2026
-              </Text>
-              <Text style={{ color: '#E0E0E0', fontSize: 12, marginTop: 2 }}>
-                Période optimale pour les semis de mil et sorgho
-              </Text>
-            </LinearGradient>
-          </View>
+          {!prix.valeur ? (
+            <SansDonnees quoi="des prix" chargement={prix.chargement} erreur={prix.erreur} reessayer={prix.actualiser} />
+          ) : prix.valeur.officiels && (
+            <PrixOfficiels officiels={prix.valeur.officiels} />
+          )}
         </ScrollView>
       </SafeAreaView>
     </View>

@@ -1,22 +1,11 @@
-import { useEffect, useState } from 'react';
 import { Redirect } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { View, ActivityIndicator } from 'react-native';
+import { pageDepart, useCompte } from '../services/compte';
 
 export default function RootIndex() {
-  const [loading, setLoading] = useState(false);
-  const [onboardingDone, setOnboardingDone] = useState(false);
+  const { pret } = useCompte();
 
-  useEffect(() => {
-    AsyncStorage.getItem('onboarding_done')
-      .then((val) => {
-        setOnboardingDone(val === 'true');
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  }, []);
-
-  if (loading) {
+  if (!pret) {
     return (
       <View style={{
         flex: 1,
@@ -29,7 +18,5 @@ export default function RootIndex() {
     );
   }
 
-  return onboardingDone
-    ? <Redirect href="/(app)/(tabs)" />
-    : <Redirect href="/onboarding/langue" />;
+  return <Redirect href={pageDepart()} />;
 }
